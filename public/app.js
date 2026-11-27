@@ -200,6 +200,7 @@ function render(data, file) {
   // Tarjetas de resumen: una sola fuente de datos para las cards y el Excel
   const v = s.video;
   const geo = s.gps ? `${s.gps.latitude}, ${s.gps.longitude}` : null;
+  const c2 = s.c2pa;
   const cards = [
     ['Dispositivo', [s.make, s.model].filter(Boolean).join(' '), 'device'],
     ['Sistema', s.software, 'cpu'],
@@ -217,6 +218,8 @@ function render(data, file) {
     ['Bitrate', v?.bitRate ? `${(v.bitRate / 1e6).toFixed(2)} Mb/s` : null, 'film'],
     ['Audio', v?.audioCodec ? `${v.audioCodec}${v.audioChannels ? ` · ${v.audioChannels} canales` : ''}${v.sampleRate ? ` · ${(v.sampleRate / 1000).toFixed(1)} kHz` : ''}` : null, 'volume'],
     ['Contenedor', v ? v.container : null, 'film'],
+    ['Origen (C2PA)', c2 ? [c2.aiGenerated ? 'Generado por IA' : null, c2.generator].filter(Boolean).join(' · ') || 'Manifiesto presente' : null, 'cpu'],
+    ['Firmado por (C2PA)', c2 ? [c2.signedBy || c2.author, c2.timeStamp].filter(Boolean).join(' · ') : null, 'calendar'],
   ].filter(([, value]) => value != null && value !== '');
 
   $('summary-cards').innerHTML = cards.map(([label, value, icon]) => stat(label, value, icon)).join('');

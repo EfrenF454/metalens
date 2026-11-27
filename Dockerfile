@@ -13,7 +13,7 @@ COPY scripts ./scripts
 COPY public ./public
 RUN npm ci --omit=dev
 
-COPY server.js ./
+COPY server.js c2pa.js ./
 
 ENV NODE_ENV=production
 EXPOSE 3000

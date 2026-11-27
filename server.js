@@ -7,6 +7,7 @@ import { mkdir, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readC2pa } from './c2pa.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
@@ -132,7 +133,13 @@ app.post('/api/extract', upload.single('file'), async (req, res) => {
     }
 
     const isVideo = /^video\//.test(tags.MIMEType || req.file.mimetype || '');
-    const probe = isVideo ? await ffprobe(filePath) : null;
+    const [probe, c2pa] = await Promise.all([
+      isVideo ? ffprobe(filePath) : null,
+      readC2pa(exiftool, filePath, grouped, UPLOAD_DIR).catch((err) => {
+        console.error('Error al leer C2PA:', err);
+        return null;
+      }),
+    ]);
 
     // Agrupa los tags "Grupo:Tag" en { Grupo: { Tag: valor } } para la UI.
     const groups = {};
@@ -149,9 +156,13 @@ app.post('/api/extract', upload.single('file'), async (req, res) => {
       if (groups.System.FileName) groups.System.FileName = req.file.originalname;
       delete groups.System.Directory;
     }
+    if (c2pa) Object.assign(groups, c2pa.groups);
+
+    const summary = buildSummary(tags, probe, req.file, preciseGps);
+    summary.c2pa = c2pa?.summary || null;
 
     res.json({
-      summary: buildSummary(tags, probe, req.file, preciseGps),
+      summary,
       groups,
       ffprobe: probe,
     });
