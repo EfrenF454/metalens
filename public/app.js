@@ -75,7 +75,8 @@ $('btn-new').addEventListener('click', () => {
 $('btn-json').addEventListener('click', () => {
   if (!lastResult) return;
   downloadBlob(
-    new Blob([JSON.stringify(lastResult, null, 2)], { type: 'application/json' }),
+    // La miniatura va en base64: se deja fuera de la descarga para no inflarla.
+    new Blob([JSON.stringify(lastResult, (k, v) => (k === 'thumbnail' ? undefined : v), 2)], { type: 'application/json' }),
     `${baseName()}-metadata.json`
   );
 });
@@ -165,6 +166,8 @@ const ICONS = {
   drive: '<line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/>',
   pin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
 };
 
 function stat(label, value, icon) {
@@ -189,6 +192,11 @@ function render(data, file) {
     preview.innerHTML = `<img src="${previewURL}" alt="Vista previa de ${esc(file.name)}" />`;
   } else if (file.type.startsWith('video/')) {
     preview.innerHTML = `<video src="${previewURL}" controls muted preload="metadata" aria-label="Vista previa de ${esc(file.name)}"></video>`;
+  } else if (file.type.startsWith('audio/')) {
+    preview.innerHTML = `<audio src="${previewURL}" controls preload="metadata" aria-label="Vista previa de ${esc(file.name)}"></audio>`;
+  } else if (s.docThumbnail) {
+    // Miniatura que el propio documento guarda (docProps/thumbnail)
+    preview.innerHTML = `<img src="${s.docThumbnail}" alt="Miniatura guardada en ${esc(file.name)}" />`;
   } else {
     preview.innerHTML = `<p class="no-preview">Sin vista previa disponible para este formato</p>`;
   }
@@ -201,13 +209,32 @@ function render(data, file) {
   const v = s.video;
   const geo = s.gps ? `${s.gps.latitude}, ${s.gps.longitude}` : null;
   const c2 = s.c2pa;
+  const ser = s.serials;
+  const doc = s.document;
+  const docContent = doc ? [
+    doc.pages != null ? `${doc.pages} pág.` : null,
+    doc.words != null ? `${doc.words} palabras` : null,
+    doc.slides != null ? `${doc.slides} diapositivas${doc.hiddenSlides ? ` (${doc.hiddenSlides} ocultas)` : ''}` : null,
+  ].filter(Boolean).join(' · ') : null;
   const cards = [
     ['Dispositivo', [s.make, s.model].filter(Boolean).join(' '), 'device'],
+    ['Autor', s.author, 'user'],
     ['Sistema', s.software, 'cpu'],
-    ['Fecha de grabación/captura', s.createDate, 'calendar'],
+    [s.isDocument ? 'Fecha de creación' : 'Fecha de grabación/captura', s.createDate, 'calendar'],
+    ['Último en modificar', doc?.lastModifiedBy, 'user'],
+    ['Empresa', [doc?.company, doc?.manager ? `Responsable: ${doc.manager}` : null].filter(Boolean).join(' · '), 'drive'],
+    ['Título', doc?.title, 'file'],
+    ['Contenido', docContent, 'file'],
+    ['Edición', doc ? [doc.editTime ? `${doc.editTime} de edición` : null, doc.revision != null ? `revisión ${doc.revision}` : null].filter(Boolean).join(' · ') : null, 'clock'],
+    ['Última impresión', doc?.lastPrinted, 'calendar'],
+    ['Origen de la página', s.web?.savedFrom || s.web?.canonical, 'pin'],
+    ['Sitio', s.web?.siteName, 'drive'],
+    ['Publicado', s.web ? [s.web.published, s.web.modified && s.web.modified !== s.web.published ? `modificado ${s.web.modified}` : null].filter(Boolean).join(' · ') : null, 'calendar'],
+    ['Autor del artículo', s.web?.articleAuthor, 'user'],
     ['Zona horaria', s.timezone, 'clock'],
     ['Duración', v ? fmtDuration(v.duration) : null, 'film'],
-    ['Formato', [s.fileType, s.mimeType].filter(Boolean).join(' · '), 'file'],
+    // En documentos el MIME de Office es larguísimo y no aporta: basta el tipo.
+    ['Formato', s.isDocument ? s.fileType : [s.fileType, s.mimeType].filter(Boolean).join(' · '), 'file'],
     ['Tamaño', fmtBytes(s.fileSize), 'drive'],
     ['Resolución', s.width && s.height ? `${s.width} × ${s.height} px` : null, 'image'],
     ['Geolocalización', geo, 'pin'],
@@ -218,15 +245,44 @@ function render(data, file) {
     ['Bitrate', v?.bitRate ? `${(v.bitRate / 1e6).toFixed(2)} Mb/s` : null, 'film'],
     ['Audio', v?.audioCodec ? `${v.audioCodec}${v.audioChannels ? ` · ${v.audioChannels} canales` : ''}${v.sampleRate ? ` · ${(v.sampleRate / 1000).toFixed(1)} kHz` : ''}` : null, 'volume'],
     ['Contenedor', v ? v.container : null, 'film'],
-    ['Origen (C2PA)', c2 ? [c2.aiGenerated ? 'Generado por IA' : null, c2.generator].filter(Boolean).join(' · ') || 'Manifiesto presente' : null, 'cpu'],
+    ['Derechos', [s.copyright, s.credit && s.credit !== s.copyright ? `Crédito: ${s.credit}` : null].filter(Boolean).join(' · '), 'user'],
+    ['Números de serie', ser ? [ser.camera ? `Cámara ${ser.camera}` : null, ser.lens ? `Lente ${ser.lens}` : null].filter(Boolean).join(' · ') : null, 'camera'],
+    ['Generado por IA', s.ai ? 'Sí, según los metadatos' : null, 'alert'],
+    ['Origen (C2PA)', c2 ? [c2.generator, c2.softwareAgent].filter(Boolean).join(' · ') || 'Manifiesto presente' : null, 'cpu'],
     ['Firmado por (C2PA)', c2 ? [c2.signedBy || c2.author, c2.timeStamp].filter(Boolean).join(' · ') : null, 'calendar'],
   ].filter(([, value]) => value != null && value !== '');
 
   $('summary-cards').innerHTML = cards.map(([label, value, icon]) => stat(label, value, icon)).join('');
 
+  // Indicios y alertas: primero los de IA, luego los avisos y al final lo informativo.
+  const alerts = [
+    ...(s.ai?.sources || []).map((text) => ({ level: 'ai', text })),
+    ...(c2?.description ? [{ level: 'ai', text: `C2PA: ${c2.description}` }] : []),
+    ...(s.alerts || []),
+  ];
+  const LEVEL_TAG = { ai: 'IA', warn: 'Alerta', info: 'Nota' };
+  $('alerts-card').hidden = !alerts.length;
+  $('alerts-list').innerHTML = alerts
+    .map((a) => `<li class="${a.level}"><span class="tag">${LEVEL_TAG[a.level] || 'Nota'}</span>${esc(a.text)}</li>`)
+    .join('');
+
+  const history = s.history || [];
+  $('history-card').hidden = !history.length;
+  $('history-count').textContent = history.length;
+  $('history-rows').innerHTML = history
+    .map((h) => `<tr><td class="k mono">${esc(h.when || '—')}</td><td>${esc(h.action || '—')}</td><td>${esc(h.software || '—')}</td><td class="v">${esc(h.params || '')}</td></tr>`)
+    .join('');
+
+  const thumbWrap = $('thumb-wrap');
+  thumbWrap.hidden = !s.thumbnail;
+  if (s.thumbnail) $('thumb-img').src = s.thumbnail;
+  else $('thumb-img').removeAttribute('src');
+
   lastSummaryRows = [
     ['Archivo', s.fileName],
     ...cards.map(([label, value]) => [label, String(value)]),
+    ...alerts.map((a) => [LEVEL_TAG[a.level] || 'Nota', a.text]),
+    ...history.map((h, i) => [`Historial ${i + 1}`, [h.when, h.action, h.software, h.params].filter(Boolean).join(' · ')]),
   ];
 
   // GPS

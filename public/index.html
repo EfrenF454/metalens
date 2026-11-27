@@ -27,7 +27,7 @@
     <!-- Zona de subida -->
     <section id="dropzone" class="dropzone" tabindex="0" role="button"
              aria-label="Subir archivo: arrastra una foto o video, o pulsa para seleccionar">
-      <input type="file" id="file-input" accept="image/*,video/*,.heic,.heif,.raw,.cr2,.cr3,.nef,.arw,.dng,.orf,.rw2" hidden />
+      <input type="file" id="file-input" accept="image/*,video/*,audio/*,.heic,.heif,.raw,.cr2,.cr3,.nef,.arw,.dng,.orf,.rw2,.pdf,.doc,.docx,.docm,.dotx,.xls,.xlsx,.xlsm,.ppt,.pptx,.pptm,.ppsx,.odt,.ods,.odp,.rtf,.html,.htm,.xhtml,.mhtml,.mht" hidden />
       <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
         <polyline points="17 8 12 3 7 8"/>
@@ -96,9 +96,28 @@
           <div class="preview-meta">
             <h2 id="file-name" class="file-name"></h2>
             <p id="file-info" class="file-info mono"></p>
+            <figure id="thumb-wrap" class="thumb-wrap" hidden>
+              <img id="thumb-img" alt="Miniatura incrustada en el EXIF" />
+              <figcaption>Miniatura incrustada (EXIF). Si no coincide con la imagen, se recortó o retocó después.</figcaption>
+            </figure>
           </div>
         </div>
         <div id="summary-cards" class="summary-cards"></div>
+      </div>
+
+      <div id="alerts-card" class="card insight-card" hidden>
+        <h3>Indicios y alertas</h3>
+        <ul id="alerts-list" class="alerts-list"></ul>
+      </div>
+
+      <div id="history-card" class="card insight-card" hidden>
+        <h3>Historial de edición <span id="history-count" class="badge"></span></h3>
+        <div class="tag-table-wrap">
+          <table class="tag-table history-table">
+            <thead><tr><th>Fecha</th><th>Acción</th><th>Software</th><th>Detalle</th></tr></thead>
+            <tbody id="history-rows"></tbody>
+          </table>
+        </div>
       </div>
 
       <div id="gps-card" class="card gps-card" hidden>

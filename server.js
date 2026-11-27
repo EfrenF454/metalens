@@ -3,11 +3,14 @@ import multer from 'multer';
 import { exiftool } from 'exiftool-vendored';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, unlink } from 'node:fs/promises';
+import { mkdir, readFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readC2pa } from './c2pa.js';
+import { buildInsights } from './insights.js';
+import { inspectOffice } from './office.js';
+import { inspectHtml } from './html.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
@@ -110,6 +113,32 @@ function buildSummary(tags, probe, file, preciseGps) {
   return s;
 }
 
+// Miniatura JPEG incrustada en el EXIF (IFD1). Se devuelve como data URL para
+// compararla con la imagen: si no coinciden, la foto se recortó o retocó después.
+const MAX_THUMB = 256 * 1024;
+async function readThumbnail(filePath, grouped) {
+  const key = Object.keys(grouped).find((k) => /:ThumbnailImage$/.test(k));
+  if (!key) return null;
+  const out = path.join(UPLOAD_DIR, `${randomBytes(16).toString('hex')}.thumb.jpg`);
+  try {
+    await exiftool.extractThumbnail(filePath, out);
+    const buf = await readFile(out);
+    if (!buf.length || buf.length > MAX_THUMB || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+    return `data:image/jpeg;base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  } finally {
+    unlink(out).catch(() => {});
+  }
+}
+
+// busboy (multer) decodifica el nombre del archivo como latin1 y los acentos
+// quedan como "Ã©". Si los bytes forman UTF-8 válido, se reinterpreta.
+function utf8Name(name) {
+  const fixed = Buffer.from(name, 'latin1').toString('utf8');
+  return fixed.includes('\uFFFD') ? name : fixed;
+}
+
 // Convierte fracciones tipo "30000/1001" de ffprobe a número.
 function parseFraction(frac) {
   const [num, den] = frac.split('/').map(Number);
@@ -121,6 +150,7 @@ app.post('/api/extract', upload.single('file'), async (req, res) => {
     return res.status(400).json({ error: 'No se recibió ningún archivo (campo "file").' });
   }
   const filePath = req.file.path;
+  req.file.originalname = utf8Name(req.file.originalname);
   try {
     const [tags, grouped, preciseGps] = await Promise.all([
       exiftool.read(filePath),
@@ -133,10 +163,19 @@ app.post('/api/extract', upload.single('file'), async (req, res) => {
     }
 
     const isVideo = /^video\//.test(tags.MIMEType || req.file.mimetype || '');
-    const [probe, c2pa] = await Promise.all([
+    const [probe, c2pa, thumbnail, office, web] = await Promise.all([
       isVideo ? ffprobe(filePath) : null,
       readC2pa(exiftool, filePath, grouped, UPLOAD_DIR).catch((err) => {
         console.error('Error al leer C2PA:', err);
+        return null;
+      }),
+      readThumbnail(filePath, grouped),
+      inspectOffice(exiftool, filePath, tags.FileType, UPLOAD_DIR).catch((err) => {
+        console.error('Error al inspeccionar el documento:', err);
+        return null;
+      }),
+      inspectHtml(filePath, tags.FileType, req.file.originalname).catch((err) => {
+        console.error('Error al inspeccionar el HTML:', err);
         return null;
       }),
     ]);
@@ -156,10 +195,30 @@ app.post('/api/extract', upload.single('file'), async (req, res) => {
       if (groups.System.FileName) groups.System.FileName = req.file.originalname;
       delete groups.System.Directory;
     }
-    if (c2pa) Object.assign(groups, c2pa.groups);
+    if (c2pa) {
+      // Los grupos planos de ExifTool se sustituyen por los "C2PA …" estructurados.
+      for (const g of c2pa.replaces) delete groups[g];
+      Object.assign(groups, c2pa.groups);
+    }
 
     const summary = buildSummary(tags, probe, req.file, preciseGps);
     summary.c2pa = c2pa?.summary || null;
+    if (web) groups['HTML Origen'] = web;
+    const insights = buildInsights(tags, summary.c2pa, req.file, office, web);
+    if (insights.makeIsAi) { summary.make = null; summary.model = null; }
+    summary.software = insights.software;
+    summary.ai = insights.ai;
+    summary.author = insights.author;
+    summary.copyright = insights.copyright;
+    summary.credit = insights.credit;
+    summary.serials = insights.serials;
+    summary.history = insights.history;
+    summary.alerts = insights.alerts;
+    summary.thumbnail = thumbnail;
+    summary.isDocument = insights.isDocument;
+    summary.document = insights.document;
+    summary.docThumbnail = office?.thumbnail || null;
+    summary.web = web;
 
     res.json({
       summary,

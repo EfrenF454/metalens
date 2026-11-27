@@ -20,9 +20,15 @@ const COSE_ALGS = { '-7': 'ES256', '-35': 'ES384', '-36': 'ES512', '-37': 'PS256
 // OID id-ct-TSTInfo (1.2.840.113549.1.9.16.1.4) codificado en DER.
 const TSTINFO_OID = Buffer.from('060b2a864886f70d0109100104', 'hex');
 
+// Grupos donde ExifTool deja el manifiesto cuando lo lee directo del archivo
+// (JPEG, PNG, WebP…). Jpeg2000 solo cuenta si el archivo no es de la familia JPEG 2000.
+const NATIVE_GROUPS = ['JUMBF', 'CBOR', 'JSON', 'Jpeg2000'];
+const JP2_TYPES = new Set(['JP2', 'J2C', 'JPX', 'JPM', 'JXL']);
+
 /**
- * Devuelve { groups, summary } con la información C2PA del archivo, o null si no tiene.
- * `grouped` es la lectura -G1 -a ya hecha del archivo original.
+ * Devuelve { groups, replaces, summary } con la información C2PA del archivo, o null si no tiene.
+ * `grouped` es la lectura -G1 -a ya hecha del archivo original; `replaces` son los grupos
+ * de esa lectura que quedan sustituidos por los "C2PA …" (misma información, estructurada).
  */
 export async function readC2pa(exiftool, filePath, grouped, tmpDir) {
   const geobKey = Object.keys(grouped).find(
@@ -31,24 +37,32 @@ export async function readC2pa(exiftool, filePath, grouped, tmpDir) {
   const hasNativeJumbf = Object.keys(grouped).some((k) => k.startsWith('JUMBF:'));
   if (!geobKey && !hasNativeJumbf) return null;
 
+  const nativeGroups = JP2_TYPES.has(grouped['File:FileType'])
+    ? NATIVE_GROUPS.filter((g) => g !== 'Jpeg2000')
+    : NATIVE_GROUPS;
+
   let source = filePath;
   let tmpFile = null;
   const groups = {};
   try {
+    let raw;
     if (geobKey) {
+      // Audio: el manifiesto va en un frame GEOB; se extrae y se lee como archivo .c2pa.
       tmpFile = path.join(tmpDir, `${randomBytes(16).toString('hex')}.c2pa`);
       const group = geobKey.slice(0, geobKey.indexOf(':'));
       await exiftool.extractBinaryTag(`${group}:GEOB-Data`, filePath, tmpFile);
       source = tmpFile;
-
-      const raw = await exiftool.readRaw(tmpFile, ['-G1', '-a', '-struct']);
-      for (const [key, value] of Object.entries(raw)) {
-        const idx = key.indexOf(':');
-        if (idx <= 0) continue;
-        const g = key.slice(0, idx);
-        if (SKIP_GROUPS.has(g)) continue;
-        (groups[`C2PA ${g}`] ??= {})[key.slice(idx + 1)] = value;
-      }
+      raw = await exiftool.readRaw(tmpFile, ['-G1', '-a', '-struct']);
+    } else {
+      // Imagen: ExifTool ya lo lee, pero aplanado; se relee estructurado.
+      raw = await exiftool.readRaw(filePath, ['-G1', '-a', '-struct', ...nativeGroups.map((g) => `-${g}:all`)]);
+    }
+    for (const [key, value] of Object.entries(raw)) {
+      const idx = key.indexOf(':');
+      if (idx <= 0) continue;
+      const g = key.slice(0, idx);
+      if (SKIP_GROUPS.has(g)) continue;
+      (groups[`C2PA ${g}`] ??= {})[key.slice(idx + 1)] = value;
     }
 
     // Valores binarios del manifiesto (base64) para descifrar firma y sello de tiempo.
@@ -61,7 +75,11 @@ export async function readC2pa(exiftool, filePath, grouped, tmpDir) {
     if (tmpFile) unlink(tmpFile).catch(() => {});
   }
 
-  return { groups, summary: buildC2paSummary(groups, grouped) };
+  return {
+    groups,
+    replaces: geobKey ? [] : nativeGroups,
+    summary: buildC2paSummary(groups),
+  };
 }
 
 // Recorre el resultado (con estructuras anidadas) y junta los valores "base64:...".
@@ -165,26 +183,38 @@ function isoDate(str) {
   return Number.isNaN(d.getTime()) ? str : d.toISOString().replace('T', ' ').replace('.000Z', ' UTC');
 }
 
-// Resumen corto para las tarjetas: quién lo generó y si se declara hecho con IA.
-function buildC2paSummary(groups, grouped) {
-  const all = { ...grouped };
-  for (const [g, tags] of Object.entries(groups)) {
-    for (const [t, v] of Object.entries(tags)) all[`${g}:${t}`] = v;
+// Resumen corto para las tarjetas: quién lo generó, con qué y si se declara hecho con IA.
+function buildC2paSummary(groups) {
+  const cbor = groups['C2PA CBOR'] || {};
+  const json = groups['C2PA JSON'] || {};
+  const list = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]);
+  const nameOf = (v) => (typeof v === 'string' ? v : v?.name || null);
+
+  // Puede haber varios manifiestos (ingredientes): ExifTool los numera con -a como Actions, Actions1…
+  const pickAll = (re) => Object.entries(cbor).filter(([k]) => re.test(k)).flatMap(([, v]) => list(v));
+  const generators = pickAll(/^Claim_generator_info\d*$/i).map(nameOf).filter(Boolean);
+  const legacyGen = pickAll(/^Claim_generator\d*$/i).filter((v) => typeof v === 'string');
+  const actions = pickAll(/^Actions\d*$/i).flatMap((a) => list(a?.actions ?? a));
+
+  const agents = [];
+  const descriptions = [];
+  for (const a of actions) {
+    const ag = a?.softwareAgent;
+    const agName = nameOf(ag);
+    if (agName) agents.push(ag?.version != null ? `${agName} ${ag.version}` : agName);
+    if (a?.description) descriptions.push(a.description);
   }
-  const find = (re) => Object.entries(all).find(([k]) => re.test(k))?.[1];
 
-  const text = JSON.stringify(Object.values(all));
-  const aiGenerated = /trainedAlgorithmicMedia|compositeWithTrainedAlgorithmicMedia/.test(text);
-
-  const generator = find(/:Claim_generator_info$/);
-  const author = find(/:Author$/);
-  const signedBy = find(/^C2PA Firma:SignedBy$/);
-
+  const text = JSON.stringify(groups);
+  const signedBy = groups['C2PA Firma']?.SignedBy || null;
   return {
-    generator: generator?.name || (typeof generator === 'string' ? generator : null) || find(/:Claim_generator$/) || null,
-    author: author?.name || (typeof author === 'string' ? author : null),
-    aiGenerated,
-    signedBy: signedBy || null,
-    timeStamp: find(/^C2PA Firma:TimeStamp$/) || null,
+    generator: generators[0] || legacyGen[0] || null,
+    softwareAgent: [...new Set(agents)].join(', ') || null,
+    actions: [...new Set(actions.map((a) => a?.action).filter(Boolean))],
+    description: [...new Set(descriptions)].join(' ') || null,
+    author: list(json.Author).map(nameOf).filter(Boolean)[0] || null,
+    aiGenerated: /trainedAlgorithmicMedia/.test(text),
+    signedBy,
+    timeStamp: groups['C2PA Firma']?.TimeStamp || null,
   };
 }
